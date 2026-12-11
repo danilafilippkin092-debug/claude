@@ -473,7 +473,7 @@ public sealed class MainForm : Form
     {
         if (string.IsNullOrWhiteSpace(lastAnswer)) { MessageBox.Show(this, "Сначала получи ответ от ИИ."); return; }
         var tick = ((char)96).ToString();
-        var namedPattern = tick + tick + tick + @"(?<name>[A-Za-z0-9_ .()-]+\\.[A-Za-z0-9]{1,8})\\s*\\r?\\n(?<code>.*?)" + tick + tick + tick;
+        var namedPattern = tick + tick + tick + @"(?<name>[A-Za-z0-9_ .()-]+\.[A-Za-z0-9]{1,8})\s*\r?\n(?<code>.*?)" + tick + tick + tick;
         var namedFiles = Regex.Matches(lastAnswer, namedPattern, RegexOptions.Singleline);
         if (namedFiles.Count > 0)
         {
@@ -487,12 +487,12 @@ public sealed class MainForm : Form
                     if (string.IsNullOrWhiteSpace(name)) continue;
                     File.WriteAllText(Path.Combine(folder.SelectedPath, name), match.Groups["code"].Value, new UTF8Encoding(false));
                 }
-                MessageBox.Show(this, $"Сохранено файлов: {namedFiles.Count}\\nПапка: {folder.SelectedPath}", "Файлы сохранены", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, $"Сохранено файлов: {namedFiles.Count}\nПапка: {folder.SelectedPath}", "Файлы сохранены", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex) { MessageBox.Show(this, "Не удалось сохранить файлы: " + ex.Message); }
             return;
         }
-        var codePattern = tick + tick + tick + @"(?<lang>[A-Za-z0-9_+-]*)\\s*\\r?\\n(?<code>.*?)" + tick + tick + tick;
+        var codePattern = tick + tick + tick + @"(?<lang>[A-Za-z0-9_+-]*)\s*\r?\n(?<code>.*?)" + tick + tick + tick;
         var code = Regex.Match(lastAnswer, codePattern, RegexOptions.Singleline);
         var content = code.Success ? code.Groups["code"].Value : lastAnswer;
         var extension = code.Success ? code.Groups["lang"].Value.ToLowerInvariant() switch
@@ -504,7 +504,7 @@ public sealed class MainForm : Form
         } : ".md";
         using var save = new SaveFileDialog { Title = "Сохранить результат ИИ", Filter = "Все файлы|*.*", FileName = "ответ-ИИ" + extension, AddExtension = false, OverwritePrompt = true };
         if (save.ShowDialog(this) != DialogResult.OK) return;
-        try { File.WriteAllText(save.FileName, content, new UTF8Encoding(false)); MessageBox.Show(this, "Файл сохранён:\\n" + save.FileName, "Готово", MessageBoxButtons.OK, MessageBoxIcon.Information); }
+        try { File.WriteAllText(save.FileName, content, new UTF8Encoding(false)); MessageBox.Show(this, "Файл сохранён:\n" + save.FileName, "Готово", MessageBoxButtons.OK, MessageBoxIcon.Information); }
         catch (Exception ex) { MessageBox.Show(this, "Не удалось сохранить файл: " + ex.Message); }
     }
     private void AppendChat(string who, string text, Color color)
