@@ -1,1 +1,0 @@
-@echo off\r\ncd /d %~dp0\r\npython main.py\r\npause\r\n
