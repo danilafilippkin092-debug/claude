@@ -1,1 +1,0 @@
-@echo off\r\npython -m pip install --upgrade pip\r\npython -m pip install -r requirements.txt\npause\r\n
