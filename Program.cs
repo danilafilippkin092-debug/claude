@@ -1,0 +1,366 @@
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Windows.Forms;
+
+namespace TRIKLZ27;
+
+internal static class Program
+{
+    [STAThread]
+    static void Main()
+    {
+        ApplicationConfiguration.Initialize();
+        Application.Run(new MainForm());
+    }
+}
+
+public sealed class ApiProfile
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Name { get; set; } = "Основной";
+    public string BaseUrl { get; set; } = "https://triklz27.ru/v1";
+    public string Model { get; set; } = "claude-opus-5";
+    public string ProtectedKey { get; set; } = "";
+}
+
+public sealed class AppConfig
+{
+    public List<ApiProfile> Profiles { get; set; } = new();
+    public string ActiveProfileId { get; set; } = "";
+}
+
+public sealed class MainForm : Form
+{
+    private readonly string appDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "TRIKLZ27");
+    private readonly string workspace;
+    private readonly string configPath;
+    private readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(90) };
+    private AppConfig config = new();
+    private ApiProfile? Active => profiles.SelectedItem as ApiProfile;
+    private readonly ComboBox profiles = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
+    private readonly Label apiStatus = new() { AutoSize = true, Text = "API не проверен" };
+    private readonly RichTextBox chat = new() { ReadOnly = true, Dock = DockStyle.Fill, BackColor = Color.White, Font = new Font("Segoe UI", 10) };
+    private readonly TextBox prompt = new() { Multiline = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Vertical };
+    private readonly Button send = new() { Text = "Отправить", AutoSize = true };
+    private readonly ListBox fileList = new() { Dock = DockStyle.Top, Height = 130 };
+    private readonly RichTextBox editor = new() { Dock = DockStyle.Fill, Font = new Font("Consolas", 10), WordWrap = false };
+    private readonly Label usage = new() { AutoSize = true, Text = "Запросов в этой сессии: 0" };
+    private string? currentFile;
+    private int requestCount;
+    private bool busy;
+
+    public MainForm()
+    {
+        Text = "TRIKLZ27 — настольный ИИ";
+        Width = 1180; Height = 780; MinimumSize = new Size(900, 620);
+        StartPosition = FormStartPosition.CenterScreen;
+        workspace = Path.Combine(appDir, "Рабочая папка");
+        configPath = Path.Combine(appDir, "config.json");
+        Directory.CreateDirectory(workspace);
+        LoadConfig();
+        BuildUi();
+        RefreshProfiles();
+        RefreshFiles();
+    }
+
+    private void BuildUi()
+    {
+        var root = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1, Padding = new Padding(12) };
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        Controls.Add(root);
+
+        var header = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false };
+        header.Controls.Add(new Label { Text = "TRIKLZ27", Font = new Font("Segoe UI", 20, FontStyle.Bold), AutoSize = true, Margin = new Padding(0, 0, 16, 0) });
+        header.Controls.Add(new Label { Text = "Настольное рабочее пространство ИИ", AutoSize = true, ForeColor = Color.DimGray, Padding = new Padding(0, 12, 0, 0) });
+        root.Controls.Add(header, 0, 0);
+
+        var split = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Vertical, SplitterDistance = 650, Panel1MinSize = 400, Panel2MinSize = 300 };
+        root.Controls.Add(split, 0, 1);
+
+        var left = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1, Padding = new Padding(0, 10, 8, 8) };
+        left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        left.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        left.RowStyles.Add(new RowStyle(SizeType.Absolute, 115));
+        split.Panel1.Controls.Add(left);
+
+        var profileBox = new GroupBox { Text = "Профиль API", Dock = DockStyle.Top, Height = 82 };
+        var profileFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(8), WrapContents = true };
+        profileFlow.Controls.Add(profiles);
+        var add = new Button { Text = "Добавить / изменить", AutoSize = true };
+        add.Click += (_, _) => EditProfile();
+        profileFlow.Controls.Add(add);
+        var del = new Button { Text = "Удалить профиль", AutoSize = true };
+        del.Click += (_, _) => DeleteProfile();
+        profileFlow.Controls.Add(del);
+        var test = new Button { Text = "Проверить API", AutoSize = true };
+        test.Click += async (_, _) => await TestApi();
+        profileFlow.Controls.Add(test);
+        profileFlow.Controls.Add(apiStatus);
+        apiStatus.Padding = new Padding(4, 8, 0, 0);
+        profileBox.Controls.Add(profileFlow);
+        left.Controls.Add(profileBox, 0, 0);
+
+        var chatBox = new GroupBox { Text = "Чат с моделью", Dock = DockStyle.Fill, Padding = new Padding(8) };
+        chatBox.Controls.Add(chat);
+        left.Controls.Add(chatBox, 0, 1);
+
+        var inputBox = new GroupBox { Text = "Сообщение (Ctrl + Enter — отправить)", Dock = DockStyle.Fill, Padding = new Padding(6) };
+        var inputLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
+        inputLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        inputLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        inputLayout.Controls.Add(prompt, 0, 0);
+        inputLayout.Controls.Add(send, 1, 0);
+        send.Dock = DockStyle.Fill;
+        send.Click += async (_, _) => await SendMessage();
+        prompt.KeyDown += async (_, e) => { if (e.Control && e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; await SendMessage(); } };
+        inputBox.Controls.Add(inputLayout);
+        left.Controls.Add(inputBox, 0, 2);
+
+        var filesBox = new GroupBox { Text = "Файлы проекта", Dock = DockStyle.Fill, Padding = new Padding(8), Margin = new Padding(8, 10, 0, 8) };
+        split.Panel2.Controls.Add(filesBox);
+        var rightLayout = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1 };
+        rightLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        rightLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 135));
+        rightLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        filesBox.Controls.Add(rightLayout);
+        var toolbar = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
+        AddToolButton(toolbar, "Новый", NewFile);
+        AddToolButton(toolbar, "Открыть", OpenFile);
+        AddToolButton(toolbar, "Сохранить", SaveFile);
+        AddToolButton(toolbar, "Обновить", RefreshFiles);
+        rightLayout.Controls.Add(toolbar, 0, 0);
+        rightLayout.Controls.Add(fileList, 0, 1);
+        rightLayout.Controls.Add(editor, 0, 2);
+        fileList.DoubleClick += (_, _) => OpenSelectedFile();
+
+        var footer = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, Padding = new Padding(0, 8, 0, 0) };
+        footer.Controls.Add(usage);
+        footer.Controls.Add(new Label { Text = "Рабочая папка: " + workspace, AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(24, 0, 0, 0) });
+        root.Controls.Add(footer, 0, 2);
+        profiles.SelectedIndexChanged += (_, _) => { if (Active != null) { config.ActiveProfileId = Active.Id; SaveConfig(); UpdateProfileStatus(); } };
+        UpdateProfileStatus();
+    }
+
+    private static void AddToolButton(Control parent, string title, Action action)
+    {
+        var b = new Button { Text = title, AutoSize = true };
+        b.Click += (_, _) => action();
+        parent.Controls.Add(b);
+    }
+
+    private void LoadConfig()
+    {
+        try { if (File.Exists(configPath)) config = JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(configPath)) ?? new(); }
+        catch { config = new(); }
+    }
+
+    private void SaveConfig()
+    {
+        Directory.CreateDirectory(appDir);
+        File.WriteAllText(configPath, JsonSerializer.Serialize(config, new JsonSerializerOptions { WriteIndented = true }));
+    }
+
+    private string GetKey(ApiProfile p)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(p.ProtectedKey)) return "";
+            return Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(p.ProtectedKey), null, DataProtectionScope.CurrentUser));
+        }
+        catch { return ""; }
+    }
+
+    private void SetKey(ApiProfile p, string key)
+    {
+        p.ProtectedKey = string.IsNullOrEmpty(key) ? "" :
+            Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(key), null, DataProtectionScope.CurrentUser));
+    }
+
+    private void RefreshProfiles()
+    {
+        profiles.Items.Clear();
+        foreach (var p in config.Profiles) profiles.Items.Add(p);
+        profiles.DisplayMember = nameof(ApiProfile.Name);
+        var index = config.Profiles.FindIndex(p => p.Id == config.ActiveProfileId);
+        if (profiles.Items.Count > 0) profiles.SelectedIndex = index >= 0 ? index : 0;
+        UpdateProfileStatus();
+    }
+
+    private void UpdateProfileStatus()
+    {
+        apiStatus.Text = Active == null ? "Добавь профиль API" : "Модель: " + Active.Model;
+    }
+
+    private void EditProfile()
+    {
+        var p = Active;
+        using var form = new Form { Text = "Настройка профиля API", Width = 520, Height = 300, FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent, MaximizeBox = false, MinimizeBox = false };
+        var grid = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12), ColumnCount = 2, RowCount = 5 };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 130));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        form.Controls.Add(grid);
+        var name = AddField(grid, "Название:", p?.Name ?? "Основной", 0);
+        var url = AddField(grid, "Адрес API:", p?.BaseUrl ?? "https://triklz27.ru/v1", 1);
+        var model = AddField(grid, "Модель:", p?.Model ?? "claude-opus-5", 2);
+        var key = AddField(grid, "Ключ API:", p == null ? "" : GetKey(p), 3, true);
+        grid.Controls.Add(new Label { Text = "Ключ защищается средствами Windows.", AutoSize = true, ForeColor = Color.DimGray }, 0, 4);
+        grid.SetColumnSpan(grid.GetControlFromPosition(0, 4)!, 2);
+        var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 42, FlowDirection = FlowDirection.RightToLeft };
+        form.Controls.Add(buttons);
+        var ok = new Button { Text = "Сохранить", DialogResult = DialogResult.OK, AutoSize = true };
+        buttons.Controls.Add(ok);
+        var cancel = new Button { Text = "Отмена", DialogResult = DialogResult.Cancel, AutoSize = true };
+        buttons.Controls.Add(cancel);
+        form.AcceptButton = ok; form.CancelButton = cancel;
+        if (form.ShowDialog(this) != DialogResult.OK) return;
+        if (string.IsNullOrWhiteSpace(name.Text) || string.IsNullOrWhiteSpace(url.Text) || string.IsNullOrWhiteSpace(model.Text) ||
+            !Uri.TryCreate(url.Text.Trim(), UriKind.Absolute, out var uri) || (uri.Scheme != "https" && uri.Scheme != "http"))
+        { MessageBox.Show(this, "Заполни название, адрес API и модель. Адрес должен начинаться с http:// или https://.", "Проверка данных", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+        p ??= new ApiProfile();
+        p.Name = name.Text.Trim(); p.BaseUrl = url.Text.Trim().TrimEnd('/'); p.Model = model.Text.Trim();
+        try { SetKey(p, key.Text.Trim()); }
+        catch (Exception ex) { MessageBox.Show(this, "Не удалось защитить ключ API: " + ex.Message); return; }
+        if (!config.Profiles.Contains(p)) config.Profiles.Add(p);
+        config.ActiveProfileId = p.Id;
+        SaveConfig(); RefreshProfiles();
+    }
+
+    private static TextBox AddField(TableLayoutPanel grid, string label, string value, int row, bool secret = false)
+    {
+        grid.Controls.Add(new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left }, 0, row);
+        var box = new TextBox { Text = value, Dock = DockStyle.Fill, UseSystemPasswordChar = secret };
+        grid.Controls.Add(box, 1, row);
+        return box;
+    }
+
+    private void DeleteProfile()
+    {
+        if (Active == null) return;
+        if (MessageBox.Show(this, $"Удалить профиль «{Active.Name}»?", "Подтверждение", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+        config.Profiles.Remove(Active); config.ActiveProfileId = ""; SaveConfig(); RefreshProfiles();
+    }
+
+    private async Task<HttpResponseMessage> ApiRequest(string path, bool post = false, object? payload = null)
+    {
+        var p = Active ?? throw new InvalidOperationException("Сначала добавь профиль API.");
+        var key = GetKey(p);
+        if (string.IsNullOrWhiteSpace(key)) throw new InvalidOperationException("В выбранном профиле не указан ключ API.");
+        using var request = new HttpRequestMessage(post ? HttpMethod.Post : HttpMethod.Get, p.BaseUrl.TrimEnd('/') + path);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        if (post) request.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+        return await http.SendAsync(request);
+    }
+
+    private async Task TestApi()
+    {
+        if (Active == null) { MessageBox.Show(this, "Сначала создай профиль API."); EditProfile(); return; }
+        apiStatus.Text = "Проверяю соединение…";
+        try
+        {
+            using var response = await ApiRequest("/models");
+            if (response.IsSuccessStatusCode)
+            {
+                var body = await response.Content.ReadAsStringAsync();
+                var count = 0;
+                try { using var doc = JsonDocument.Parse(body); if (doc.RootElement.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Array) count = data.GetArrayLength(); } catch { }
+                apiStatus.Text = count > 0 ? $"API доступен · моделей: {count}" : "API доступен";
+                apiStatus.ForeColor = Color.ForestGreen;
+            }
+            else
+            {
+                var detail = (await response.Content.ReadAsStringAsync());
+                apiStatus.Text = $"Ошибка HTTP {(int)response.StatusCode}";
+                MessageBox.Show(this, $"Сервер вернул HTTP {(int)response.StatusCode}.\n{detail[..Math.Min(detail.Length, 500)]}", "Ответ API", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+        catch (Exception ex) { apiStatus.Text = "Ошибка соединения"; MessageBox.Show(this, ex.Message, "Ошибка API", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+    }
+
+    private async Task SendMessage()
+    {
+        if (busy) return;
+        var text = prompt.Text.Trim();
+        if (text.Length == 0) return;
+        if (Active == null || string.IsNullOrWhiteSpace(GetKey(Active))) { MessageBox.Show(this, "Сначала настрой профиль API и укажи ключ."); EditProfile(); return; }
+        var p = Active;
+        prompt.Clear(); AppendChat("Вы", text, Color.RoyalBlue);
+        busy = true; send.Enabled = false; send.Text = "Ожидание…";
+        try
+        {
+            AppendChat("Система", "Запрос отправлен.", Color.Gray);
+            var payload = new { model = p.Model, messages = new[] { new { role = "user", content = text } }, temperature = 0.7 };
+            using var response = await ApiRequest("/chat/completions", true, payload);
+            var body = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode) throw new Exception($"HTTP {(int)response.StatusCode}: {body[..Math.Min(body.Length, 700)]}");
+            using var doc = JsonDocument.Parse(body);
+            var answer = doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content");
+            string answerText = answer.ValueKind == JsonValueKind.String ? answer.GetString() ?? "" : answer.ToString();
+            AppendChat("TRIKLZ27", answerText, Color.ForestGreen);
+            requestCount++;
+            var tokens = 0;
+            if (doc.RootElement.TryGetProperty("usage", out var usageNode) && usageNode.TryGetProperty("total_tokens", out var tokenNode)) tokens = tokenNode.GetInt32();
+            usage.Text = $"Запросов в этой сессии: {requestCount} · токенов в последнем ответе: {tokens}";
+        }
+        catch (Exception ex) { AppendChat("Ошибка", ex.Message, Color.Firebrick); }
+        finally { busy = false; send.Enabled = true; send.Text = "Отправить"; }
+    }
+
+    private void AppendChat(string who, string text, Color color)
+    {
+        chat.SelectionStart = chat.TextLength; chat.SelectionLength = 0;
+        chat.SelectionColor = color; chat.SelectionFont = new Font(chat.Font, FontStyle.Bold);
+        chat.AppendText(who + Environment.NewLine);
+        chat.SelectionColor = Color.Black; chat.SelectionFont = chat.Font;
+        chat.AppendText(text + Environment.NewLine + Environment.NewLine);
+        chat.SelectionStart = chat.TextLength; chat.ScrollToCaret();
+    }
+
+    private void RefreshFiles()
+    {
+        fileList.Items.Clear();
+        foreach (var file in Directory.GetFiles(workspace).OrderBy(Path.GetFileName)) fileList.Items.Add(Path.GetFileName(file));
+    }
+
+    private void NewFile()
+    {
+        var name = Microsoft.VisualBasic.Interaction.InputBox("Введи имя нового текстового файла:", "Новый файл", "новый-файл.txt");
+        if (string.IsNullOrWhiteSpace(name)) return;
+        if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name.Contains('/') || name.Contains('\\')) { MessageBox.Show(this, "Укажи только имя файла, без пути."); return; }
+        currentFile = Path.Combine(workspace, name); editor.Clear(); RefreshFiles();
+    }
+
+    private void OpenSelectedFile()
+    {
+        if (fileList.SelectedItem == null) return;
+        OpenPath(Path.Combine(workspace, fileList.SelectedItem.ToString()!));
+    }
+
+    private void OpenFile()
+    {
+        using var dialog = new OpenFileDialog { InitialDirectory = workspace, Title = "Открыть текстовый файл", Filter = "Все файлы|*.*|Текстовые файлы|*.txt;*.md;*.json;*.cs;*.js;*.html;*.css" };
+        if (dialog.ShowDialog(this) == DialogResult.OK) OpenPath(dialog.FileName);
+    }
+
+    private void OpenPath(string path)
+    {
+        try { editor.Text = File.ReadAllText(path, Encoding.UTF8); currentFile = path; }
+        catch (Exception ex) { MessageBox.Show(this, "Не удалось открыть файл: " + ex.Message); }
+    }
+
+    private void SaveFile()
+    {
+        if (currentFile == null)
+        {
+            using var dialog = new SaveFileDialog { InitialDirectory = workspace, FileName = "новый-файл.txt", Title = "Сохранить файл" };
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            currentFile = dialog.FileName;
+        }
+        try { File.WriteAllText(currentFile, editor.Text, new UTF8Encoding(false)); RefreshFiles(); MessageBox.Show(this, "Файл сохранён:\n" + currentFile, "Сохранение", MessageBoxButtons.OK, MessageBoxIcon.Information); }
+        catch (Exception ex) { MessageBox.Show(this, "Не удалось сохранить файл: " + ex.Message); }
+    }
+}
