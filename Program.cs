@@ -65,7 +65,7 @@ public sealed class MainForm : Form
     private readonly string appDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "TRIKLZ27");
     private readonly string workspace;
     private readonly string configPath;
-    private readonly HttpClient http = new() { Timeout = Timeout.InfiniteTimeSpan };
+    private readonly HttpClient http = new() { Timeout = System.Threading.Timeout.InfiniteTimeSpan };
     private AppConfig config = new();
     private ApiProfile? Active => profiles.SelectedItem as ApiProfile;
     private readonly ComboBox profiles = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
