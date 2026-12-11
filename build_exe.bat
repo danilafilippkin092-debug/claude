@@ -1,1 +1,0 @@
-@echo off\r\ncd /d %~dp0\r\npython -m pip install pyinstaller\r\npyinstaller --noconfirm --clean --onefile --windowed --name TRIKLZ27 main.py\r\necho EXE is in dist\\TRIKLZ27.exe\r\npause\r\n
