@@ -103,8 +103,19 @@ public sealed class MainForm : Form
         header.Controls.Add(new Label { Text = "Настольное рабочее пространство ИИ", AutoSize = true, ForeColor = Color.DimGray, Padding = new Padding(0, 12, 0, 0) });
         root.Controls.Add(header, 0, 0);
 
-        var split = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Vertical, Panel1MinSize = 400, Panel2MinSize = 300 };
-        Shown += (_, _) => { int max = split.Width - split.Panel2MinSize - split.SplitterWidth; if (max >= split.Panel1MinSize) split.SplitterDistance = Math.Clamp(650, split.Panel1MinSize, max); };
+        var split = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Vertical };
+        Shown += (_, _) =>
+        {
+            // Минимальные размеры задаём только после того, как форма получила реальную ширину.
+            int available = split.ClientSize.Width - split.SplitterWidth;
+            if (available >= 700)
+            {
+                split.Panel1MinSize = 400;
+                split.Panel2MinSize = 300;
+                int max = split.ClientSize.Width - split.Panel2MinSize - split.SplitterWidth;
+                split.SplitterDistance = Math.Clamp(650, split.Panel1MinSize, max);
+            }
+        };
         root.Controls.Add(split, 0, 1);
 
         var left = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1, Padding = new Padding(0, 10, 8, 8) };
