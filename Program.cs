@@ -3,6 +3,9 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.IO.Compression;
+using System.Xml.Linq;
+using UglyToad.PdfPig;
 using System.Windows.Forms;
 
 namespace TRIKLZ27;
@@ -69,6 +72,10 @@ public sealed class MainForm : Form
     private readonly RichTextBox chat = new() { ReadOnly = true, Dock = DockStyle.Fill, BackColor = Color.White, Font = new Font("Segoe UI", 10) };
     private readonly TextBox prompt = new() { Multiline = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Vertical };
     private readonly Button send = new() { Text = "Отправить", AutoSize = true };
+    private readonly Button attach = new() { Text = "📎 Прикрепить файл", AutoSize = true };
+    private readonly Button removeAttachment = new() { Text = "Убрать выбранный", AutoSize = true };
+    private readonly ListBox attachmentList = new() { Dock = DockStyle.Fill, Height = 38 };
+    private readonly List<string> attachments = new();
     private readonly ListBox fileList = new() { Dock = DockStyle.Top, Height = 130 };
     private readonly RichTextBox editor = new() { Dock = DockStyle.Fill, Font = new Font("Consolas", 10), WordWrap = false };
     private readonly Label usage = new() { AutoSize = true, Text = "Запросов в этой сессии: 0" };
@@ -121,7 +128,7 @@ public sealed class MainForm : Form
         var left = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1, Padding = new Padding(0, 10, 8, 8) };
         left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         left.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        left.RowStyles.Add(new RowStyle(SizeType.Absolute, 115));
+        left.RowStyles.Add(new RowStyle(SizeType.Absolute, 160));
         split.Panel1.Controls.Add(left);
 
         var profileBox = new GroupBox { Text = "Профиль API", Dock = DockStyle.Top, Height = 82 };
@@ -146,12 +153,19 @@ public sealed class MainForm : Form
         left.Controls.Add(chatBox, 0, 1);
 
         var inputBox = new GroupBox { Text = "Сообщение (Ctrl + Enter — отправить)", Dock = DockStyle.Fill, Padding = new Padding(6) };
-        var inputLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
-        inputLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        inputLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        var inputLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
+        inputLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        inputLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
+        inputLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         inputLayout.Controls.Add(prompt, 0, 0);
-        inputLayout.Controls.Add(send, 1, 0);
-        send.Dock = DockStyle.Fill;
+        inputLayout.Controls.Add(attachmentList, 0, 1);
+        var inputToolbar = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false };
+        inputToolbar.Controls.Add(attach);
+        inputToolbar.Controls.Add(removeAttachment);
+        inputToolbar.Controls.Add(send);
+        inputLayout.Controls.Add(inputToolbar, 0, 2);
+        attach.Click += (_, _) => AttachFiles();
+        removeAttachment.Click += (_, _) => RemoveSelectedAttachment();
         send.Click += async (_, _) => await SendMessage();
         prompt.KeyDown += async (_, e) => { if (e.Control && e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; await SendMessage(); } };
         inputBox.Controls.Add(inputLayout);
