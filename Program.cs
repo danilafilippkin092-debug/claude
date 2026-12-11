@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using System.IO.Compression;
 using System.Xml.Linq;
 using UglyToad.PdfPig;
@@ -72,6 +73,7 @@ public sealed class MainForm : Form
     private readonly RichTextBox chat = new() { ReadOnly = true, Dock = DockStyle.Fill, BackColor = Color.White, Font = new Font("Segoe UI", 10) };
     private readonly TextBox prompt = new() { Multiline = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Vertical };
     private readonly Button send = new() { Text = "Отправить", AutoSize = true };
+    private readonly Button saveAiResponse = new() { Text = "Сохранить ответ ИИ", AutoSize = true, Enabled = false };
     private readonly Button attach = new() { Text = "📎 Прикрепить файл", AutoSize = true };
     private readonly Button removeAttachment = new() { Text = "Убрать выбранный", AutoSize = true };
     private readonly ListBox attachmentList = new() { Dock = DockStyle.Fill, Height = 38 };
@@ -80,6 +82,7 @@ public sealed class MainForm : Form
     private readonly RichTextBox editor = new() { Dock = DockStyle.Fill, Font = new Font("Consolas", 10), WordWrap = false };
     private readonly Label usage = new() { AutoSize = true, Text = "Запросов в этой сессии: 0" };
     private string? currentFile;
+    private string? lastAnswer;
     private int requestCount;
     private bool busy;
 
@@ -183,6 +186,8 @@ public sealed class MainForm : Form
         AddToolButton(toolbar, "Открыть", OpenFile);
         AddToolButton(toolbar, "Сохранить", SaveFile);
         AddToolButton(toolbar, "Обновить", RefreshFiles);
+        saveAiResponse.Click += (_, _) => SaveAiResponse();
+        toolbar.Controls.Add(saveAiResponse);
         rightLayout.Controls.Add(toolbar, 0, 0);
         rightLayout.Controls.Add(fileList, 0, 1);
         rightLayout.Controls.Add(editor, 0, 2);
@@ -376,13 +381,16 @@ public sealed class MainForm : Form
                 contentParts.AddRange(imageParts);
                 messageContent = contentParts;
             }
-            var payload = new { model = p.Model, messages = new[] { new { role = "user", content = messageContent } }, temperature = 0.7 };
+            var systemInstruction = "Если пользователь просит создать файл или набор файлов, верни каждый файл отдельным блоком кода. Первой строкой блока укажи имя файла с расширением, например index.html, затем с новой строки содержимое. Для нескольких файлов используй отдельный блок на каждый файл.";
+            var payload = new { model = p.Model, messages = new object[] { new { role = "system", content = systemInstruction }, new { role = "user", content = messageContent } }, temperature = 0.7 };
             using var response = await ApiRequest("/chat/completions", true, payload);
             var body = await response.Content.ReadAsStringAsync();
             if (!response.IsSuccessStatusCode) throw new Exception($"HTTP {(int)response.StatusCode}: {body[..Math.Min(body.Length, 700)]}");
             using var doc = JsonDocument.Parse(body);
             var answer = doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content");
             string answerText = answer.ValueKind == JsonValueKind.String ? answer.GetString() ?? "" : answer.ToString();
+            lastAnswer = answerText;
+            saveAiResponse.Enabled = true;
             AppendChat("TRIKLZ27", answerText, Color.ForestGreen);
             requestCount++;
             var tokens = 0;
@@ -461,6 +469,44 @@ public sealed class MainForm : Form
         return new UTF8Encoding(false, true).GetString(bytes);
     }
 
+    private void SaveAiResponse()
+    {
+        if (string.IsNullOrWhiteSpace(lastAnswer)) { MessageBox.Show(this, "Сначала получи ответ от ИИ."); return; }
+        var tick = "\\x60";
+        var namedPattern = tick + tick + tick + @"(?<name>[A-Za-z0-9_ .()-]+\\.[A-Za-z0-9]{1,8})\\s*\\r?\\n(?<code>.*?)" + tick + tick + tick;
+        var namedFiles = Regex.Matches(lastAnswer, namedPattern, RegexOptions.Singleline);
+        if (namedFiles.Count > 0)
+        {
+            using var folder = new FolderBrowserDialog { Description = "Выбери папку для сохранения файлов, созданных ИИ", UseDescriptionForTitle = true };
+            if (folder.ShowDialog(this) != DialogResult.OK) return;
+            try
+            {
+                foreach (Match match in namedFiles)
+                {
+                    var name = Path.GetFileName(match.Groups["name"].Value.Trim());
+                    if (string.IsNullOrWhiteSpace(name)) continue;
+                    File.WriteAllText(Path.Combine(folder.SelectedPath, name), match.Groups["code"].Value, new UTF8Encoding(false));
+                }
+                MessageBox.Show(this, $"Сохранено файлов: {namedFiles.Count}\\nПапка: {folder.SelectedPath}", "Файлы сохранены", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex) { MessageBox.Show(this, "Не удалось сохранить файлы: " + ex.Message); }
+            return;
+        }
+        var codePattern = tick + tick + tick + @"(?<lang>[A-Za-z0-9_+-]*)\\s*\\r?\\n(?<code>.*?)" + tick + tick + tick;
+        var code = Regex.Match(lastAnswer, codePattern, RegexOptions.Singleline);
+        var content = code.Success ? code.Groups["code"].Value : lastAnswer;
+        var extension = code.Success ? code.Groups["lang"].Value.ToLowerInvariant() switch
+        {
+            "html" or "htm" => ".html", "css" => ".css", "js" or "javascript" => ".js", "ts" or "typescript" => ".ts",
+            "py" or "python" => ".py", "cs" or "csharp" => ".cs", "json" => ".json", "xml" => ".xml", "sql" => ".sql",
+            "bat" or "batch" => ".bat", "ps1" or "powershell" => ".ps1", "sh" or "bash" => ".sh", "md" or "markdown" => ".md",
+            "java" => ".java", "cpp" or "c++" => ".cpp", "c" => ".c", "yaml" or "yml" => ".yml", _ => ".txt"
+        } : ".md";
+        using var save = new SaveFileDialog { Title = "Сохранить результат ИИ", Filter = "Все файлы|*.*", FileName = "ответ-ИИ" + extension, AddExtension = false, OverwritePrompt = true };
+        if (save.ShowDialog(this) != DialogResult.OK) return;
+        try { File.WriteAllText(save.FileName, content, new UTF8Encoding(false)); MessageBox.Show(this, "Файл сохранён:\\n" + save.FileName, "Готово", MessageBoxButtons.OK, MessageBoxIcon.Information); }
+        catch (Exception ex) { MessageBox.Show(this, "Не удалось сохранить файл: " + ex.Message); }
+    }
     private void AppendChat(string who, string text, Color color)
     {
         chat.SelectionStart = chat.TextLength; chat.SelectionLength = 0;
