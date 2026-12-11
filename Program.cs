@@ -335,15 +335,48 @@ public sealed class MainForm : Form
     {
         if (busy) return;
         var text = prompt.Text.Trim();
-        if (text.Length == 0) return;
+        if (text.Length == 0 && attachments.Count == 0) return;
         if (Active == null || string.IsNullOrWhiteSpace(GetKey(Active))) { MessageBox.Show(this, "Сначала настрой профиль API и укажи ключ."); EditProfile(); return; }
         var p = Active;
-        prompt.Clear(); AppendChat("Вы", text, Color.RoyalBlue);
-        busy = true; send.Enabled = false; send.Text = "Ожидание…";
+        var selectedAttachments = attachments.ToList();
+        var shownText = text.Length == 0 ? "(сообщение только с файлами)" : text;
+        prompt.Clear();
+        AppendChat("Вы", shownText + (selectedAttachments.Count > 0 ? Environment.NewLine + "Файлы: " + string.Join(", ", selectedAttachments.Select(Path.GetFileName)) : ""), Color.RoyalBlue);
+        busy = true; send.Enabled = false; attach.Enabled = false; removeAttachment.Enabled = false; send.Text = "Ожидание…";
         try
         {
-            AppendChat("Система", "Запрос отправлен.", Color.Gray);
-            var payload = new { model = p.Model, messages = new[] { new { role = "user", content = text } }, temperature = 0.7 };
+            AppendChat("Система", "Подготавливаю файлы и отправляю запрос.", Color.Gray);
+            var textBuilder = new StringBuilder(text);
+            var imageParts = new List<object>();
+            foreach (var path in selectedAttachments)
+            {
+                var ext = Path.GetExtension(path).ToLowerInvariant();
+                if (IsImageFile(ext))
+                {
+                    var bytes = await File.ReadAllBytesAsync(path);
+                    if (bytes.Length > 5 * 1024 * 1024) throw new InvalidOperationException($"Изображение {Path.GetFileName(path)} больше 5 МБ.");
+                    var mime = ext is ".jpg" or ".jpeg" ? "image/jpeg" : ext == ".png" ? "image/png" : ext == ".gif" ? "image/gif" : "image/webp";
+                    imageParts.Add(new { type = "image_url", image_url = new { url = $"data:{mime};base64,{Convert.ToBase64String(bytes)}" } });
+                }
+                else
+                {
+                    var fileText = await Task.Run(() => ExtractFileText(path));
+                    if (textBuilder.Length > 0) textBuilder.AppendLine().AppendLine();
+                    textBuilder.Append("===== ФАЙЛ: ").Append(Path.GetFileName(path)).AppendLine(" =====")
+                        .Append(fileText).AppendLine().Append("===== КОНЕЦ ФАЙЛА =====");
+                }
+            }
+
+            object messageContent;
+            if (imageParts.Count == 0) messageContent = textBuilder.ToString();
+            else
+            {
+                var contentParts = new List<object>();
+                if (textBuilder.Length > 0) contentParts.Add(new { type = "text", text = textBuilder.ToString() });
+                contentParts.AddRange(imageParts);
+                messageContent = contentParts;
+            }
+            var payload = new { model = p.Model, messages = new[] { new { role = "user", content = messageContent } }, temperature = 0.7 };
             using var response = await ApiRequest("/chat/completions", true, payload);
             var body = await response.Content.ReadAsStringAsync();
             if (!response.IsSuccessStatusCode) throw new Exception($"HTTP {(int)response.StatusCode}: {body[..Math.Min(body.Length, 700)]}");
@@ -355,9 +388,77 @@ public sealed class MainForm : Form
             var tokens = 0;
             if (doc.RootElement.TryGetProperty("usage", out var usageNode) && usageNode.TryGetProperty("total_tokens", out var tokenNode)) tokens = tokenNode.GetInt32();
             usage.Text = $"Запросов в этой сессии: {requestCount} · токенов в последнем ответе: {tokens}";
+            foreach (var path in selectedAttachments) attachments.Remove(path);
+            RefreshAttachmentList();
         }
         catch (Exception ex) { AppendChat("Ошибка", ex.Message, Color.Firebrick); }
-        finally { busy = false; send.Enabled = true; send.Text = "Отправить"; }
+        finally { busy = false; send.Enabled = true; attach.Enabled = true; removeAttachment.Enabled = true; send.Text = "Отправить"; }
+    }
+
+    private void AttachFiles()
+    {
+        using var dialog = new OpenFileDialog { Title = "Выбери файлы для отправки модели", Filter = "Все файлы|*.*", Multiselect = true, CheckFileExists = true };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        foreach (var path in dialog.FileNames)
+            if (!attachments.Contains(path, StringComparer.OrdinalIgnoreCase)) attachments.Add(path);
+        RefreshAttachmentList();
+    }
+
+    private void RemoveSelectedAttachment()
+    {
+        if (attachmentList.SelectedItem is not string selected) return;
+        attachments.Remove(selected);
+        RefreshAttachmentList();
+    }
+
+    private void RefreshAttachmentList()
+    {
+        attachmentList.Items.Clear();
+        foreach (var path in attachments) attachmentList.Items.Add(path);
+    }
+
+    private static bool IsImageFile(string ext) => ext is ".png" or ".jpg" or ".jpeg" or ".gif" or ".webp";
+
+    private static string ExtractFileText(string path)
+    {
+        var info = new FileInfo(path);
+        if (info.Length > 10 * 1024 * 1024)
+            throw new InvalidOperationException($"Файл {info.Name} больше 10 МБ. Уменьши его размер перед отправкой.");
+
+        var ext = Path.GetExtension(path).ToLowerInvariant();
+        if (ext == ".pdf")
+        {
+            using var pdf = PdfDocument.Open(path);
+            return string.Join(Environment.NewLine, pdf.GetPages().Select(page => page.Text));
+        }
+        if (ext == ".docx")
+        {
+            using var archive = ZipFile.OpenRead(path);
+            var entry = archive.GetEntry("word/document.xml") ?? throw new InvalidOperationException("В DOCX не найден текст документа.");
+            using var stream = entry.Open();
+            var xml = XDocument.Load(stream);
+            return string.Join("", xml.Descendants().Where(x => x.Name.LocalName == "t").Select(x => x.Value));
+        }
+        if (ext is ".xlsx" or ".pptx")
+        {
+            using var archive = ZipFile.OpenRead(path);
+            var entries = archive.Entries.Where(e =>
+                (ext == ".xlsx" && (e.FullName == "xl/sharedStrings.xml" || e.FullName.StartsWith("xl/worksheets/", StringComparison.OrdinalIgnoreCase))) ||
+                (ext == ".pptx" && e.FullName.StartsWith("ppt/slides/slide", StringComparison.OrdinalIgnoreCase) && e.FullName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)));
+            var chunks = new List<string>();
+            foreach (var entry in entries)
+            {
+                using var stream = entry.Open();
+                var xml = XDocument.Load(stream);
+                chunks.Add(string.Join(" ", xml.Descendants().Where(x => x.Name.LocalName == "t" || x.Name.LocalName == "v").Select(x => x.Value)));
+            }
+            return string.Join(Environment.NewLine, chunks);
+        }
+
+        var bytes = File.ReadAllBytes(path);
+        if (bytes.Any(b => b == 0))
+            throw new InvalidOperationException($"Формат {ext} файла {info.Name} бинарный и не поддерживается для чтения. Поддерживаются текстовые файлы, HTML, PDF, DOCX, XLSX, PPTX и изображения.");
+        return new UTF8Encoding(false, true).GetString(bytes);
     }
 
     private void AppendChat(string who, string text, Color color)
