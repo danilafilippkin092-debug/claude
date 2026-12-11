@@ -381,7 +381,7 @@ public sealed class MainForm : Form
                 contentParts.AddRange(imageParts);
                 messageContent = contentParts;
             }
-            var systemInstruction = "Если пользователь просит создать файл или набор файлов, верни каждый файл отдельным блоком кода. Первой строкой блока укажи имя файла с расширением, например index.html, затем с новой строки содержимое. Для нескольких файлов используй отдельный блок на каждый файл.";
+            var systemInstruction = "Если пользователь просит создать файл или набор файлов, верни каждый файл отдельным блоком кода. Указывай имя файла прямо после открывающих трёх обратных кавычек, например ```index.html, затем с новой строки содержимое и закрывающие три обратные кавычки. Для нескольких файлов используй отдельный блок на каждый файл.";
             var payload = new { model = p.Model, messages = new object[] { new { role = "system", content = systemInstruction }, new { role = "user", content = messageContent } }, temperature = 0.7 };
             using var response = await ApiRequest("/chat/completions", true, payload);
             var body = await response.Content.ReadAsStringAsync();
@@ -472,7 +472,7 @@ public sealed class MainForm : Form
     private void SaveAiResponse()
     {
         if (string.IsNullOrWhiteSpace(lastAnswer)) { MessageBox.Show(this, "Сначала получи ответ от ИИ."); return; }
-        var tick = "\\x60";
+        var tick = ((char)96).ToString();
         var namedPattern = tick + tick + tick + @"(?<name>[A-Za-z0-9_ .()-]+\\.[A-Za-z0-9]{1,8})\\s*\\r?\\n(?<code>.*?)" + tick + tick + tick;
         var namedFiles = Regex.Matches(lastAnswer, namedPattern, RegexOptions.Singleline);
         if (namedFiles.Count > 0)
