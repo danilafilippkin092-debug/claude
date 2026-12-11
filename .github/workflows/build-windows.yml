@@ -1,4 +1,4 @@
-name: Build TRIKLZ27 for Windows
+name: Сборка TRIKLZ27 для Windows
 
 on:
   push:
@@ -12,23 +12,18 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
-      - name: Checkout
+      - name: Получить исходный код
         uses: actions/checkout@v4
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - name: Установить .NET 8
+        uses: actions/setup-dotnet@v4
         with:
-          python-version: "3.11"
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
-          python -m pip install pyinstaller
-      - name: Build executable
-        run: pyinstaller --noconfirm --clean --onefile --windowed --name TRIKLZ27 main.py
-      - name: Upload executable
+          dotnet-version: 8.0.x
+      - name: Собрать автономный EXE
+        run: dotnet publish TRIKLZ27.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish
+      - name: Загрузить готовый EXE
         uses: actions/upload-artifact@v4
         with:
           name: TRIKLZ27-Windows
-          path: dist/TRIKLZ27.exe
+          path: publish/TRIKLZ27.exe
           if-no-files-found: error
           retention-days: 14
