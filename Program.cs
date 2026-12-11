@@ -12,8 +12,32 @@ internal static class Program
     [STAThread]
     static void Main()
     {
-        ApplicationConfiguration.Initialize();
-        Application.Run(new MainForm());
+        try
+        {
+            ApplicationConfiguration.Initialize();
+            Application.ThreadException += (_, e) => LogFatal(e.Exception);
+            AppDomain.CurrentDomain.UnhandledException += (_, e) => LogFatal(e.ExceptionObject as Exception ?? new Exception("Неизвестная критическая ошибка"));
+            using var form = new MainForm();
+            Application.Run(form);
+        }
+        catch (Exception ex)
+        {
+            LogFatal(ex);
+            MessageBox.Show("TRIKLZ27 не удалось запустить. Подробности сохранены в папке %USERPROFILE%\\TRIKLZ27\\ошибка-запуска.txt.\n\n" + ex.Message,
+                "Ошибка запуска TRIKLZ27", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private static void LogFatal(Exception ex)
+    {
+        try
+        {
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "TRIKLZ27");
+            Directory.CreateDirectory(dir);
+            File.AppendAllText(Path.Combine(dir, "ошибка-запуска.txt"),
+                DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + Environment.NewLine + ex + Environment.NewLine + "--------------------" + Environment.NewLine);
+        }
+        catch { }
     }
 }
 
@@ -79,7 +103,8 @@ public sealed class MainForm : Form
         header.Controls.Add(new Label { Text = "Настольное рабочее пространство ИИ", AutoSize = true, ForeColor = Color.DimGray, Padding = new Padding(0, 12, 0, 0) });
         root.Controls.Add(header, 0, 0);
 
-        var split = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Vertical, SplitterDistance = 650, Panel1MinSize = 400, Panel2MinSize = 300 };
+        var split = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Vertical, Panel1MinSize = 400, Panel2MinSize = 300 };
+        Shown += (_, _) => { int max = split.Width - split.Panel2MinSize - split.SplitterWidth; if (max >= split.Panel1MinSize) split.SplitterDistance = Math.Clamp(650, split.Panel1MinSize, max); };
         root.Controls.Add(split, 0, 1);
 
         var left = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1, Padding = new Padding(0, 10, 8, 8) };
