@@ -65,7 +65,7 @@ public sealed class MainForm : Form
     private readonly string appDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "TRIKLZ27");
     private readonly string workspace;
     private readonly string configPath;
-    private readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(90) };
+    private readonly HttpClient http = new() { Timeout = Timeout.InfiniteTimeSpan };
     private AppConfig config = new();
     private ApiProfile? Active => profiles.SelectedItem as ApiProfile;
     private readonly ComboBox profiles = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
@@ -73,6 +73,8 @@ public sealed class MainForm : Form
     private readonly RichTextBox chat = new() { ReadOnly = true, Dock = DockStyle.Fill, BackColor = Color.White, Font = new Font("Segoe UI", 10) };
     private readonly TextBox prompt = new() { Multiline = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Vertical };
     private readonly Button send = new() { Text = "Отправить", AutoSize = true };
+    private readonly Button cancelRequest = new() { Text = "Отменить запрос", AutoSize = true, Enabled = false };
+    private CancellationTokenSource? requestCts;
     private readonly Button saveAiResponse = new() { Text = "Сохранить ответ ИИ", AutoSize = true, Enabled = false };
     private readonly Button attach = new() { Text = "📎 Прикрепить файл", AutoSize = true };
     private readonly Button removeAttachment = new() { Text = "Убрать выбранный", AutoSize = true };
@@ -166,6 +168,8 @@ public sealed class MainForm : Form
         inputToolbar.Controls.Add(attach);
         inputToolbar.Controls.Add(removeAttachment);
         inputToolbar.Controls.Add(send);
+        inputToolbar.Controls.Add(cancelRequest);
+        cancelRequest.Click += (_, _) => requestCts?.Cancel();
         inputLayout.Controls.Add(inputToolbar, 0, 2);
         attach.Click += (_, _) => AttachFiles();
         removeAttachment.Click += (_, _) => RemoveSelectedAttachment();
@@ -300,7 +304,7 @@ public sealed class MainForm : Form
         config.Profiles.Remove(Active); config.ActiveProfileId = ""; SaveConfig(); RefreshProfiles();
     }
 
-    private async Task<HttpResponseMessage> ApiRequest(string path, bool post = false, object? payload = null)
+    private async Task<HttpResponseMessage> ApiRequest(string path, bool post = false, object? payload = null, CancellationToken cancellationToken = default)
     {
         var p = Active ?? throw new InvalidOperationException("Сначала добавь профиль API.");
         var key = GetKey(p);
@@ -308,7 +312,7 @@ public sealed class MainForm : Form
         using var request = new HttpRequestMessage(post ? HttpMethod.Post : HttpMethod.Get, p.BaseUrl.TrimEnd('/') + path);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
         if (post) request.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-        return await http.SendAsync(request);
+        return await http.SendAsync(request, cancellationToken);
     }
 
     private async Task TestApi()
@@ -347,7 +351,11 @@ public sealed class MainForm : Form
         var shownText = text.Length == 0 ? "(сообщение только с файлами)" : text;
         prompt.Clear();
         AppendChat("Вы", shownText + (selectedAttachments.Count > 0 ? Environment.NewLine + "Файлы: " + string.Join(", ", selectedAttachments.Select(Path.GetFileName)) : ""), Color.RoyalBlue);
-        busy = true; send.Enabled = false; attach.Enabled = false; removeAttachment.Enabled = false; send.Text = "Ожидание…";
+        busy = true;
+        requestCts?.Dispose();
+        requestCts = new CancellationTokenSource();
+        var cancellationToken = requestCts.Token;
+        send.Enabled = false; cancelRequest.Enabled = true; attach.Enabled = false; removeAttachment.Enabled = false; send.Text = "Ожидание…";
         try
         {
             AppendChat("Система", "Подготавливаю файлы и отправляю запрос.", Color.Gray);
@@ -358,7 +366,7 @@ public sealed class MainForm : Form
                 var ext = Path.GetExtension(path).ToLowerInvariant();
                 if (IsImageFile(ext))
                 {
-                    var bytes = await File.ReadAllBytesAsync(path);
+                    var bytes = await File.ReadAllBytesAsync(path, cancellationToken);
                     if (bytes.Length > 5 * 1024 * 1024) throw new InvalidOperationException($"Изображение {Path.GetFileName(path)} больше 5 МБ.");
                     var mime = ext is ".jpg" or ".jpeg" ? "image/jpeg" : ext == ".png" ? "image/png" : ext == ".gif" ? "image/gif" : "image/webp";
                     imageParts.Add(new { type = "image_url", image_url = new { url = $"data:{mime};base64,{Convert.ToBase64String(bytes)}" } });
@@ -383,8 +391,8 @@ public sealed class MainForm : Form
             }
             var systemInstruction = "Если пользователь просит создать файл или набор файлов, верни каждый файл отдельным блоком кода. Указывай имя файла прямо после открывающих трёх обратных кавычек, например ```index.html, затем с новой строки содержимое и закрывающие три обратные кавычки. Для нескольких файлов используй отдельный блок на каждый файл.";
             var payload = new { model = p.Model, messages = new object[] { new { role = "system", content = systemInstruction }, new { role = "user", content = messageContent } }, temperature = 0.7 };
-            using var response = await ApiRequest("/chat/completions", true, payload);
-            var body = await response.Content.ReadAsStringAsync();
+            using var response = await ApiRequest("/chat/completions", true, payload, cancellationToken);
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
             if (!response.IsSuccessStatusCode) throw new Exception($"HTTP {(int)response.StatusCode}: {body[..Math.Min(body.Length, 700)]}");
             using var doc = JsonDocument.Parse(body);
             var answer = doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content");
@@ -399,8 +407,18 @@ public sealed class MainForm : Form
             foreach (var path in selectedAttachments) attachments.Remove(path);
             RefreshAttachmentList();
         }
+        catch (OperationCanceledException)
+        {
+            AppendChat("Система", "Запрос отменён. Ожидание прекращено.", Color.DarkOrange);
+        }
         catch (Exception ex) { AppendChat("Ошибка", ex.Message, Color.Firebrick); }
-        finally { busy = false; send.Enabled = true; attach.Enabled = true; removeAttachment.Enabled = true; send.Text = "Отправить"; }
+        finally
+        {
+            busy = false;
+            requestCts?.Dispose();
+            requestCts = null;
+            send.Enabled = true; cancelRequest.Enabled = false; attach.Enabled = true; removeAttachment.Enabled = true; send.Text = "Отправить";
+        }
     }
 
     private void AttachFiles()
